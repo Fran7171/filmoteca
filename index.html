@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hw9Nae9C2gA9XAncX594MO46+KiH/zmHGtCL8DJkcAQ='; style-src 'sha256-J9OQKlxETDjv0k5hecnSdO5TapkjjyzaAq8f/BsWw2s='; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Filmoteca</title>
+<style>
+  body { font: 18px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 1rem; max-width: 42rem; background: #12222d; color: #fff; }
+  h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; margin-top: 2rem; }
+  code { background: #0a151c; padding: .2rem .4rem; border-radius: .3rem; overflow-wrap: anywhere; user-select: all; }
+  label { display: block; margin-bottom: .4rem; }
+  input { font: inherit; box-sizing: border-box; width: 100%; padding: .6rem; border: 1px solid #5d7a8a; border-radius: .4rem; background: #0a151c; color: #fff; }
+  button { font: inherit; margin: .8rem .5rem 0 0; padding: .7rem 1rem; border: 0; border-radius: .4rem; background: #7fd3f0; color: #06202b; }
+  button.suave { background: #2d4757; color: #fff; }
+  button:disabled { opacity: .5; }
+  ul { list-style: none; padding: 0; } li { margin: .5rem 0; overflow-wrap: anywhere; }
+  .si::before { content: "✓ "; color: #7fe0a0; } .no::before { content: "✗ "; color: #ffb39c; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<h1>Filmoteca: conexión con Dropbox</h1>
+<p id="aviso" role="alert"></p>
+<section id="sin" hidden>
+<h2>1. Dirección para Dropbox</h2>
+<p>Cópiala tal cual en «Redirect URIs»:</p>
+<p><code id="direccion"></code></p>
+<h2>2. App key</h2>
+<label for="clave">Pega la App key de Dropbox (nunca la App secret)</label>
+<input id="clave" autocomplete="off" autocapitalize="none" spellcheck="false">
+<button id="conectar" type="button">Conectar con Dropbox</button>
+</section>
+<section id="con" hidden>
+<p>Este dispositivo está conectado.</p>
+<button id="comprobar" type="button">Comprobar</button>
+<button id="desconectar" type="button" class="suave">Desconectar</button>
+<ul id="lista" aria-live="polite"></ul>
+</section>
+<script>
+"use strict";
+// Filmoteca: página de conexión con Dropbox. JavaScript del navegador (ES2022), sin dependencias.
+// OAuth 2 con PKCE (S256): no usa App secret. Los textos externos se escriben con textContent, nunca como HTML.
+const API = "https://api.dropboxapi.com";
+const CONTENIDO = "https://content.dropboxapi.com/2/files/";
+const PERMISOS = "files.metadata.read files.content.read files.content.write";
+const PRUEBA = "/prueba-conexion.json";
+const MAX_XML = 50 * 1024 * 1024;
+const DIRECCION = location.origin + location.pathname;
+const $ = (id) => document.getElementById(id);
+
+const guardar = (k, v) => localStorage.setItem(`filmoteca.${k}`, v);
+const leer = (k) => localStorage.getItem(`filmoteca.${k}`);
+const borrar = (k) => localStorage.removeItem(`filmoteca.${k}`);
+let acceso = null; // El permiso de corta duración solo vive en memoria.
+
+function anotar(bien, texto) {
+  const li = document.createElement("li");
+  li.className = bien ? "si" : "no";
+  li.textContent = texto;
+  $("lista").append(li);
+}
+const base64url = (bytes) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+const azar = () => base64url(crypto.getRandomValues(new Uint8Array(48)));
+
+async function conectar() {
+  const clave = $("clave").value.trim();
+  if (!/^[a-z0-9]{10,30}$/i.test(clave)) throw new Error("La App key no tiene el formato esperado. Cópiala de la pestaña Settings de Dropbox.");
+  const verificador = azar(), estado = azar();
+  const reto = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verificador))));
+  guardar("clave", clave); guardar("verificador", verificador); guardar("estado", estado);
+  location.assign("https://www.dropbox.com/oauth2/authorize?" + new URLSearchParams({
+    client_id: clave, response_type: "code", redirect_uri: DIRECCION, code_challenge: reto,
+    code_challenge_method: "S256", token_access_type: "offline", scope: PERMISOS, state: estado,
+  }));
+}
+
+async function pedirToken(campos) {
+  const r = await fetch(`${API}/oauth2/token`, { method: "POST", body: new URLSearchParams({ client_id: leer("clave") ?? "", ...campos }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.access_token) {
+    if (d.error === "invalid_grant") borrar("permiso");
+    throw new Error(`Dropbox no ha dado el permiso: ${d.error_description || d.error || r.status}`);
+  }
+  acceso = { token: d.access_token, caduca: Date.now() + (Number(d.expires_in) || 0) * 1000 - 60000 };
+  return d;
+}
+
+async function volver() {
+  const p = new URLSearchParams(location.search);
+  if (!p.has("code") && !p.has("error")) return;
+  history.replaceState(null, "", DIRECCION); // Quita el código de la barra y del historial.
+  const estado = leer("estado"), verificador = leer("verificador");
+  borrar("estado"); borrar("verificador");
+  if (!estado || p.get("state") !== estado) throw new Error("La respuesta no corresponde a esta conexión. Pulsa Conectar otra vez.");
+  if (p.has("error")) throw new Error(`Permiso no concedido: ${p.get("error_description") || p.get("error")}`);
+  const d = await pedirToken({ grant_type: "authorization_code", code: p.get("code"), code_verifier: verificador, redirect_uri: DIRECCION });
+  if (!d.refresh_token) throw new Error("Dropbox no ha dado un permiso duradero.");
+  guardar("permiso", d.refresh_token);
+}
+
+async function llamar(url, opciones) {
+  if (!acceso || Date.now() > acceso.caduca) await pedirToken({ grant_type: "refresh_token", refresh_token: leer("permiso") });
+  const r = await fetch(url, { method: "POST", ...opciones, headers: { ...opciones.headers, Authorization: `Bearer ${acceso.token}` } });
+  if (!r.ok) {
+    const t = await r.text();
+    if (t.includes("missing_scope")) throw new Error("Falta un permiso. Márcalo en Permissions, pulsa Submit, y aquí Desconectar y Conectar.");
+    throw new Error(`Dropbox responde ${r.status}: ${t.slice(0, 200)}`);
+  }
+  return r;
+}
+const json = async (ruta, datos) => (await llamar(`${API}/2/${ruta}`, { headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos) })).json();
+// Las cabeceras HTTP solo admiten ASCII: se escapan tildes y eñes de los nombres.
+const argumento = (o) => JSON.stringify(o).replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+const bajar = async (path) => (await llamar(CONTENIDO + "download", { headers: { "Dropbox-API-Arg": argumento({ path }) } })).arrayBuffer();
+
+async function listar() {
+  let d = await json("files/list_folder", { path: "" });
+  const todo = [...d.entries];
+  while (d.has_more) { d = await json("files/list_folder/continue", { cursor: d.cursor }); todo.push(...d.entries); }
+  return todo.filter((e) => e[".tag"] === "file");
+}
+
+function contar(datos) {
+  const cabecera = new TextDecoder("latin1").decode(datos.slice(0, 200));
+  let texto;
+  try { texto = new TextDecoder(/encoding=["']([\w-]+)["']/i.exec(cabecera)?.[1] || "utf-8").decode(datos); }
+  catch { texto = new TextDecoder("utf-8").decode(datos); }
+  const xml = new DOMParser().parseFromString(texto, "text/xml");
+  if (xml.querySelector("parsererror")) throw new Error("el XML está dañado o tiene caracteres no válidos");
+  if (xml.documentElement.tagName !== "AntMovieCatalog") throw new Error("no es un catálogo de Ant Movie Catalog");
+  return xml.getElementsByTagName("Movie").length;
+}
+
+async function comprobar() {
+  $("lista").replaceChildren();
+  const marca = JSON.stringify({ prueba: new Date().toISOString() });
+  await llamar(CONTENIDO + "upload", {
+    headers: { "Content-Type": "application/octet-stream", "Dropbox-API-Arg": argumento({ path: PRUEBA, mode: "overwrite", mute: true }) }, body: marca,
+  });
+  anotar(true, "Escribir en la carpeta de Dropbox");
+  const leido = new TextDecoder().decode(await bajar(PRUEBA));
+  if (leido !== marca) throw new Error("Lo leído no coincide con lo escrito.");
+  anotar(true, "Leer de la carpeta de Dropbox");
+  const xml = (await listar()).filter((f) => f.name.toLowerCase().endsWith(".xml"));
+  if (!xml.length) anotar(false, "Todavía no hay ningún XML en la carpeta de la aplicación");
+  for (const f of xml) {
+    try {
+      if (f.size > MAX_XML) throw new Error("es demasiado grande");
+      anotar(true, `${f.name}: ${contar(await bajar(f.id))} títulos`);
+    } catch (e) { anotar(false, `${f.name}: ${e.message}`); }
+  }
+}
+
+async function desconectar() {
+  if (!confirm("¿Desconectar este dispositivo? Tus archivos de Dropbox no se tocan.")) return;
+  try { await llamar(`${API}/2/auth/token/revoke`, {}); }
+  finally { borrar("permiso"); acceso = null; $("lista").replaceChildren(); pintar(); }
+}
+
+function pintar() {
+  const si = Boolean(leer("permiso"));
+  $("sin").hidden = si; $("con").hidden = !si;
+  $("clave").value = leer("clave") ?? "";
+}
+async function hacer(accion) {
+  $("aviso").textContent = "";
+  const botones = document.querySelectorAll("button");
+  botones.forEach((b) => { b.disabled = true; });
+  try { await accion(); }
+  catch (e) { $("aviso").textContent = e instanceof TypeError ? "No hay conexión con Dropbox. Revisa internet e inténtalo otra vez." : e.message; }
+  finally { botones.forEach((b) => { b.disabled = false; }); }
+}
+$("direccion").textContent = DIRECCION;
+$("conectar").addEventListener("click", () => hacer(conectar));
+$("comprobar").addEventListener("click", () => hacer(comprobar));
+$("desconectar").addEventListener("click", () => hacer(desconectar));
+hacer(async () => { try { await volver(); } finally { pintar(); } });
+</script>
+</body>
+</html>
