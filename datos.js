@@ -134,6 +134,7 @@ const SERIE = /\b(mini)?serie de (tv|televisi[oó]n)\b/i;
 const limpiarTitulo = (t) => (t || "").replace(/\s*[-–:]?\s*[([]?\s*\b(mini)?serie de (tv|televisi[oó]n)\b\s*[)\]]?\s*$/i, "").trim() || t;
 const recortar = (t) => (t || "").replace(/\s*ver \d+ más\s*$/i, "").trim();
 
+const LECTOR = 2; // al subirlo, el catálogo se vuelve a leer entero
 function leerCatalogo(datos) {
   const cabecera = new TextDecoder("latin1").decode(datos.slice(0, 200));
   let codificacion = /encoding=["']([\w-]+)["']/i.exec(cabecera)?.[1] || "utf-8";
@@ -162,7 +163,7 @@ function leerCatalogo(datos) {
       sinopsis: a("Description").replaceAll("|", "\n"),
       comentarios: a("Comments").replaceAll("|", "\n").replace(/_{10,}/g, "").replace(/^\s*-?\s*mostrar todos\s*$/gim, "").replace(/\n{3,}/g, "\n\n").trim(),
       url: /^https?:\/\//i.test(a("URL")) ? a("URL") : "",
-      lugar: /[\\/]/.test(lugar) ? "" : lugar, soporte: a("MediaType"),
+      lugar: /[\\/]/.test(lugar) ? "" : lugar, soporte: a("MediaType"), resolucion: a("Resolution"), video: a("VideoFormat"), audio: a("AudioFormat"),
       alta: FECHA.test(a("Date")) ? a("Date") : "", vistaAnt: FECHA.test(a("DateWatched")) ? a("DateWatched") : "",
     };
   });
@@ -196,10 +197,13 @@ function fechasDeTexto(texto) {
 // más reciente de cada registro, así que marcar cosas distintas en el PC y en el móvil nunca se pisa.
 //   v|uid|fecha       visionado (1) o quitado (0)        e|uid|temporada|episodio|fecha   capítulo visto
 //   t|uid             identificador corregido de TMDB    n|uid   título añadido aquí (0 si se borra)
+//   f|uid             datos técnicos del archivo de vídeo
+//   d|uid             datos corregidos a mano (título, año…)
 //   s|uid             "serie" o "pelicula"             
 
-const CLAVE = /^(v\|[\w-]+\|\d{4}-\d{2}-\d{2}|e\|[\w-]+\|\d{1,3}\|\d{1,4}\|\d{4}-\d{2}-\d{2}|[tns]\|[\w-]+)$/;
-const ARCHIVO = "/filmoteca.json", FORMATO = 1;
+const CLAVE = /^(v\|[\w-]+\|\d{4}-\d{2}-\d{2}|e\|[\w-]+\|\d{1,3}\|\d{1,4}\|\d{4}-\d{2}-\d{2}|[tnsfd]\|[\w-]+)$/;
+const CONSERVAR = /^[a-z]\|[\w|-]{1,120}$/; // lo que no se conozca se guarda igual, sin perderlo
+const ARCHIVO = "/filmoteca.json", FORMATO = 2; // 2: datos de archivos. Una versión anterior de la aplicación no lo toca y pide recargar
 
 const mio = {
   registros: new Map(), indice: new Map(), rev: null, pendiente: false, cambios: 0,
@@ -240,7 +244,7 @@ const mio = {
     let nuevo = false;
     const remoto = new Map(Object.entries(j.registros));
     for (const [k, par] of remoto) {
-      if (!CLAVE.test(k) || !Array.isArray(par) || !Number.isFinite(par[1])) continue;
+      if (!CONSERVAR.test(k) || !Array.isArray(par) || !Number.isFinite(par[1])) continue;
       const mia = this.registros.get(k);
       if (!mia || par[1] > mia[1]) { this.anotar(k, [par[0], par[1]]); nuevo = true; }
     }
@@ -262,12 +266,12 @@ async function sincronizar(alLlegarCatalogo) {
   const xml = archivos.filter((f) => f.name.toLowerCase().endsWith(".xml"));
   const f = xml.find((x) => x.name.toLowerCase() === "catalogo.xml") ?? xml.sort((a, b) => b.size - a.size)[0];
   const guardado = await local.leer("general", "catalogo");
-  if (f && (guardado?.rev !== f.rev || guardado?.lector !== 1)) {
+  if (f && (guardado?.rev !== f.rev || guardado?.lector !== LECTOR)) {
     if (f.size > 60 * 1024 * 1024) throw new ErrorFilmoteca("El XML del catálogo es demasiado grande.");
     const b = await dropbox.bajar(f.id);
     if (b) {
       const titulos = leerCatalogo(b.datos);
-      await local.poner("general", "catalogo", { rev: f.rev, lector: 1, nombre: f.name, titulos });
+      await local.poner("general", "catalogo", { rev: f.rev, lector: LECTOR, nombre: f.name, titulos });
       alLlegarCatalogo(titulos);
     }
   }
@@ -335,6 +339,7 @@ const tmdb = {
     const mia = mio.valor(`t|${p.uid}`);
     if (mia) return mia;
     if (p.tmdb) return p.tmdb;
+    p = { ...p, ...p.base, ...(mio.valor(`d|${p.uid}`) || {}), serie: p.serie }; // se busca con tus datos, no con los ya completados
     const nombres = [...new Set([p.original, p.titulo].filter(Boolean))];
     const vistos = new Map();
     for (const [n, a] of [...nombres.map((n) => [n, p.anio]), ...(p.anio ? nombres.map((n) => [n, null]) : [])]) {
@@ -360,9 +365,10 @@ const tmdb = {
     const f = this.fichas.get(p.uid), quiero = mio.valor(`t|${p.uid}`);
     return f && f.serie === p.serie && (!quiero || f.id === quiero) ? f : null;
   },
+  alDia(p) { return this.guardada(p)?.v === (p.serie ? 3 : 2); },
   vigente(p) {
     const f = this.guardada(p);
-    return f && Date.now() - f.momento < (p.serie || !f.id ? 7 : 60) * 86400000 ? f : null;
+    return this.alDia(p) && Date.now() - f.momento < (p.serie || !f.id ? 7 : 60) * 86400000 ? f : null;
   },
   ficha(p) {
     const f = this.vigente(p);
@@ -372,19 +378,54 @@ const tmdb = {
   },
   async traer(p) {
     const id = await this.identificar(p);
-    const d = id && await this.pedir(`${p.serie ? "tv" : "movie"}/${id}`, { append_to_response: "credits" });
-    const equipo = (j) => (d.credits?.crew ?? []).filter((x) => x.job === j).map((x) => x.name).join(", ");
-    const f = !d ? { id: null, serie: p.serie, momento: Date.now() } : {
+    const d = id && await this.pedir(`${p.serie ? "tv" : "movie"}/${id}`, { append_to_response: p.serie ? "aggregate_credits" : "credits" });
+    const creditos = d?.credits ?? d?.aggregate_credits ?? {};
+    const equipo = (...j) => [...new Set((creditos.crew ?? []).filter((x) => j.includes(x.job)).map((x) => x.name))].join(", ");
+    const nombres = (l) => (l ?? []).map((x) => x.name).join(", ");
+    const f = !d ? { v: p.serie ? 3 : 2, id: null, serie: p.serie, momento: Date.now() } : {
+      v: p.serie ? 3 : 2,
       id, serie: p.serie, momento: Date.now(), titulo: d.title ?? d.name, original: d.original_title ?? d.original_name,
       poster: d.poster_path, fondo: d.backdrop_path, sinopsis: d.overview || "", genero: (d.genres ?? []).map((g) => g.name).join(", "),
       anio: Number((d.release_date ?? d.first_air_date ?? "").slice(0, 4)) || null, duracion: d.runtime || d.episode_run_time?.[0] || null,
       director: p.serie ? (d.created_by ?? []).map((x) => x.name).join(", ") : equipo("Director"),
-      reparto: (d.credits?.cast ?? []).slice(0, 15).map((x) => x.name).join(", "), nota: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null,
-      temporadas: (d.seasons ?? []).filter((t) => t.season_number > 0 && t.episode_count > 0).map((t) => ({ n: t.season_number, episodios: t.episode_count })),
+      reparto: nombres((creditos.cast ?? []).slice(0, 15)), nota: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null,
+      lema: d.tagline || "", estreno: d.release_date || d.first_air_date || "", guion: equipo("Screenplay", "Writer", "Story"), musica: equipo("Original Music Composer"),
+      pais: nombres(d.production_countries), productora: nombres(d.production_companies),
+      elenco: (creditos.cast ?? []).slice(0, 30).map((x) => ({ id: x.id, nombre: x.name, papel: x.character || x.roles?.[0]?.character || "", foto: x.profile_path })),
+      temporadas: (d.seasons ?? []).filter((t) => t.season_number > 0 && t.episode_count > 0).map((t) => ({ n: t.season_number, episodios: t.episode_count, fecha: t.air_date || "" })),
     };
     this.fichas.set(p.uid, f);
     await local.poner("tmdb", p.uid, f);
+    this.alLlegar?.(p.uid);
     return f;
+  },
+  // Datos de una persona y todos sus trabajos, para cruzarlos con tu catálogo.
+  async persona({ id, nombre }) {
+    if (!id) {
+      const r = (await this.pedir("search/person", { query: nombre, include_adult: "false" }))?.results ?? [];
+      id = r.find((x) => parecido(x.name, nombre) > 0.9)?.id;
+      if (!id) return null;
+    }
+    const k = `persona/${id}`, g = this.fichas.get(k);
+    if (g && Date.now() - g.momento < 30 * 86400000) return g;
+    try {
+      const d = await this.pedir(`person/${id}`, { append_to_response: "combined_credits,translations" });
+      if (!d) return null;
+      const ingles = (d.translations?.translations ?? []).find((t) => t.iso_639_1 === "en")?.data?.biography || "";
+      const trabajo = (x, papel, dirige) => ({
+        id: x.id, serie: x.media_type === "tv", titulo: x.title ?? x.name ?? "", original: x.original_title ?? x.original_name ?? "",
+        anio: Number((x.release_date ?? x.first_air_date ?? "").slice(0, 4)) || null, poster: x.poster_path, papel, dirige,
+      });
+      const f = {
+        momento: Date.now(), id, nombre: d.name, foto: d.profile_path, bio: d.biography || ingles, enIngles: !d.biography && Boolean(ingles),
+        nace: d.birthday || "", muere: d.deathday || "", lugar: d.place_of_birth || "",
+        trabajos: [...(d.combined_credits?.cast ?? []).map((x) => trabajo(x, x.character || "", false)),
+          ...(d.combined_credits?.crew ?? []).filter((x) => x.job === "Director").map((x) => trabajo(x, "", true))],
+      };
+      this.fichas.set(k, f);
+      await local.poner("tmdb", k, f);
+      return f;
+    } catch (e) { if (g) return g; throw e; }
   },
   async capitulos(id, temporada) {
     const k = `${id}/${temporada}`, g = this.fichas.get(k);

@@ -13,10 +13,6 @@
 <link rel="stylesheet" href="estilo.css">
 </head>
 <body>
-<div class="fondo" id="fondoA"></div>
-<div class="fondo" id="fondoB"></div>
-<div class="velo"></div>
-
 <section id="conexion" hidden>
   <h1>Filmoteca</h1>
   <p>Conecta este dispositivo con tu Dropbox. Solo hay que hacerlo una vez.</p>
@@ -28,33 +24,34 @@
 </section>
 
 <div id="app" hidden>
+<div id="listaFondo"></div>
 <header>
   <button id="botonMenu" type="button" aria-label="Opciones">☰</button>
   <div class="titular">
     <div role="tablist" id="pestanas">
       <button type="button" role="tab" data-tipo="peliculas">Películas</button>
       <button type="button" role="tab" data-tipo="series">Series</button>
+      <button type="button" id="abrirEst">Estadísticas</button>
     </div>
     <p id="estado"></p>
   </div>
   <button id="botonBuscar" type="button" aria-label="Buscar">⌕</button>
-  <div class="reloj"><span id="hora"></span><span id="acaba"></span></div>
+  <div class="reloj"><span id="hora"></span></div>
 </header>
 <div id="cajaBuscar" hidden><input id="buscar" type="text" enterkeyhint="search" placeholder="Título, director o reparto" aria-label="Buscar" autocomplete="off" spellcheck="false"><button type="button" id="cerrarBuscar" aria-label="Cerrar la búsqueda">✕</button></div>
 <main>
   <div id="lista" role="listbox" aria-label="Títulos" tabindex="0"><div id="filas"></div></div>
   <section id="panel">
-    <div class="cartel"><img id="cartel" alt=""><span id="sinCartel"></span></div>
-    <div class="texto">
-      <h2 id="titulo"></h2>
-      <p id="original"></p>
-      <p id="datos"></p>
-      <p id="sinopsis"></p>
-      <div id="marcas"></div>
-    </div>
+    <button type="button" id="fanart" aria-label="Ver ficha"><span id="sinFondo"></span></button>
+    <p id="sinopsis"></p>
   </section>
 </main>
-<footer><button type="button" id="sincro" title="Sincronizar ahora"></button><button type="button" id="hoyPanel" class="azul">✓ Vista hoy</button><button type="button" id="fichaPanel">Ver ficha</button></footer>
+<footer>
+  <button type="button" id="opciones"><b>☰</b> Opciones</button>
+  <button type="button" id="hoyPanel" class="azul"></button>
+  <button type="button" id="sincro" title="Sincronizar ahora"></button>
+  <div id="pie" class="banderas"></div>
+</footer>
 </div>
 
 <div id="sombra" hidden></div>
@@ -69,16 +66,51 @@
   <button type="button" data-accion="limpiar"><span>Quitar filtros</span></button>
   <h3>Biblioteca</h3>
   <button type="button" data-accion="anadir"><span>Añadir título nuevo</span></button>
+  <button type="button" data-accion="archivos"><span>Cargar archivos de vídeo</span></button>
+  <button type="button" data-accion="estadisticas"><span>Estadísticas y rankings</span></button>
   <button type="button" data-accion="ajustes"><span>Ajustes</span></button>
   <button type="button" data-accion="pantalla"><span>Pantalla completa</span></button>
   <button type="button" data-accion="instalar" id="instalar" hidden><span>Instalar aplicación</span></button>
   <small>Este producto usa la API de TMDB, pero no está avalado ni certificado por TMDB.</small>
 </nav>
 
-<dialog id="ficha" aria-labelledby="fichaTitulo"><div class="cinta"><h2 id="fichaTitulo"></h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div><div class="cuerpo"><img alt=""><div class="detalle" tabindex="-1"></div></div></dialog>
+<dialog id="estadisticas" aria-labelledby="estTitulo"><div class="cinta"><h2 id="estTitulo">Estadísticas y rankings</h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div>
+  <div class="filtros"><div id="estAmbito" class="chips"><button type="button" data-v="peliculas">Películas</button><button type="button" data-v="series">Series</button><button type="button" data-v="todo">Todo</button></div>
+    <select id="estAnio" aria-label="Año"></select><select id="estMes" aria-label="Mes"></select></div>
+  <p id="estAviso" role="status" hidden></p>
+  <div id="estCuerpo" tabindex="-1"></div></dialog>
+<dialog id="ficha" aria-labelledby="fichaTitulo">
+  <div id="fichaFondo"></div>
+  <div class="lienzo">
+    <button type="button" id="volver" aria-label="Volver a la ficha anterior">‹</button>
+    <button type="button" id="cerrarFicha" data-cerrar aria-label="Cerrar">✕</button>
+    <div class="cabeza"><h2 id="fichaTitulo"></h2><p id="fichaLema"></p></div>
+    <div id="fichaCartel"><span></span><img alt=""></div>
+    <p id="fichaLinea" class="linea"></p>
+    <div class="cinta-h" id="zonaElenco"><div class="tira elenco"></div></div>
+    <section id="fichaTexto" class="caja" tabindex="-1"></section>
+    <section id="fichaDatos" class="caja"></section>
+    <div class="cinta-h" id="zonaBotones"><div class="tira botonera"></div></div>
+    <div id="fichaFechas" class="fechas"></div>
+    <div id="fichaPie" class="banderas"></div>
+  </div>
+</dialog>
+<dialog id="persona" aria-labelledby="personaNombre"><div class="cinta"><h2 id="personaNombre"></h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div>
+  <div class="cuerpoPersona"><div class="retrato"><div class="foto"></div><button type="button" id="verDatos" class="azul"></button></div><div class="contenido" tabindex="-1"></div></div></dialog>
 <dialog id="elegir"><div class="cinta"><h2></h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div><div class="opciones"></div></dialog>
 <dialog id="pedirFecha"><div class="cinta"><h2>¿Qué día la viste?</h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div>
   <form method="dialog"><input type="date" required aria-label="Fecha"><button type="submit" class="azul">Guardar</button></form></dialog>
+<dialog id="editar"><div class="cinta"><h2>Editar datos</h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div>
+  <form method="dialog" class="relleno campos">
+    <label>Título<input name="titulo" type="text" autocomplete="off"></label>
+    <label>Título original<input name="original" type="text" autocomplete="off"></label>
+    <label>Año<input name="anio" type="text" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <label>Director<input name="director" type="text" autocomplete="off"></label>
+    <label>Género<input name="genero" type="text" autocomplete="off"></label>
+    <label>Duración en minutos<input name="duracion" type="text" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <p id="notaEditar">Si dejas un campo vacío, vuelve a su dato de partida.</p>
+    <div class="botones"><button type="submit" class="azul">Guardar</button><button type="button" id="copiarTmdb">Copiar de TheMovieDB</button><button type="button" id="otraTmdb">No es esta: buscar otra</button></div>
+  </form></dialog>
 <dialog id="buscador"><div class="cinta"><h2></h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div>
   <form method="dialog"><input type="text" aria-label="Título"><button type="submit" class="azul">Buscar</button></form><div class="opciones"></div></dialog>
 <dialog id="ajustes"><div class="cinta"><h2>Ajustes</h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div>
@@ -95,8 +127,12 @@
 <dialog id="revisar"><div class="cinta"><h2>Fechas en los comentarios</h2><button type="button" data-cerrar aria-label="Cerrar">✕</button></div>
   <p class="explica"></p><div class="opciones"></div>
   <div class="pie"><button type="button" class="azul">Añadir las marcadas</button></div></dialog>
+<input type="file" id="archivos" multiple hidden accept="video/*,.mkv,.mp4,.m4v,.mov,.avi,.webm,.ts,.m2ts,.wmv,.iso">
+<div id="soltar" hidden><p></p></div>
 <div id="aviso" role="status" hidden><span></span><button type="button" hidden>Deshacer</button></div>
 <script src="datos.js"></script>
+<script src="archivo.js"></script>
 <script src="app.js"></script>
+<script src="estadisticas.js"></script>
 </body>
 </html>

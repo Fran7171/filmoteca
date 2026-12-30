@@ -93,6 +93,40 @@ function calcular(p) {
   p.caps = new Map([...(i?.e ?? [])].filter(([, d]) => d.size).map(([k, d]) => [k, [...d].sort()]));
   p.ultima = [...p.vistas.slice(-1), ...[...p.caps.values()].map((d) => d.at(-1))].sort().at(-1) ?? "";
 }
+// Títulos apuntados deprisa: sin ficha de FilmAffinity, en minúsculas o todo en mayúsculas.
+const aMano = (b) => !b.nuevo && ((!b.url && !b.director) || /^\P{L}*\p{Ll}/u.test(b.titulo) || (/\p{Lu}{4}/u.test(b.titulo) && !/\p{Ll}/u.test(b.titulo)));
+// Datos con los que se trabaja: 1.º lo que corrijas tú, 2.º tu catálogo, 3.º TheMovieDB en los huecos.
+// En los títulos apuntados deprisa, el nombre correcto es el de TheMovieDB. El XML no se modifica.
+function completar(p) {
+  const b = p.base, f = tmdb.guardada(p), mia = mio.valor(`d|${p.uid}`) || {};
+  for (const c of ["titulo", "original", "anio", "genero", "duracion", "director", "reparto"]) p[c] = b[c] == null || b[c] === "" ? f?.[c] ?? b[c] : b[c];
+  p.titulo = b.titulo;
+  if (aMano(b)) {
+    if (f?.titulo && (mio.valor(`t|${p.uid}`) || parecido(b.titulo, f.titulo) >= 0.6)) { p.titulo = f.titulo; if (!b.original || plano(b.original) === plano(b.titulo)) p.original = f.original || p.original; }
+    else if (!/\p{Lu}/u.test(b.titulo)) p.titulo = b.titulo.replace(/\p{L}/u, (l) => l.toUpperCase());
+  }
+  p.auto = Object.fromEntries(CAMPOS.map((c) => [c, p[c]]));
+  for (const c of CAMPOS) if (mia[c]) p[c] = mia[c];
+  p.busca = plano([p.titulo, b.titulo, p.original, p.director, p.reparto].join(" "));
+}
+const CAMPOS = ["titulo", "original", "anio", "director", "genero", "duracion"];
+let reordenar = 0;
+tmdb.alLlegar = (uid) => {
+  const p = porUid.get(uid);
+  if (!p) return;
+  const antes = `${p.titulo}|${p.anio}`;
+  completar(p);
+  indicePersonas = null;
+  if (antes === `${p.titulo}|${p.anio}`) return;
+  clearTimeout(reordenar);
+  reordenar = setTimeout(() => aplicar(), 500);
+};
+// Busca de fondo los títulos apuntados deprisa, para que se corrijan sin tener que abrirlos.
+async function corregirApuntados() {
+  if (!tmdb.clave() || !navigator.onLine) return;
+  const faltan = todas.filter((p) => aMano(p.base) && !tmdb.alDia(p));
+  await Promise.all([0, 1].map(async () => { while (faltan.length) await tmdb.ficha(faltan.shift()); })).catch(() => { faltan.length = 0; });
+}
 function reconstruir() {
   const nuevos = [];
   for (const [k, [v]] of mio.registros) {
@@ -102,21 +136,26 @@ function reconstruir() {
   }
   porUid.clear();
   todas = [...catalogo, ...nuevos].map((o) => {
-    const p = { ...o }, tipo = mio.valor(`s|${p.uid}`);
+    const p = { ...o, base: o }, tipo = mio.valor(`s|${p.uid}`);
     if (tipo) p.serie = tipo === "serie";
-    p.busca = plano([p.titulo, p.original, p.director, p.reparto].join(" "));
+    completar(p);
     calcular(p);
     porUid.set(p.uid, p);
     return p;
   });
+  indicePersonas = null;
   aplicar();
   if ($("ficha").open) pintarFicha();
+  if ($("estadisticas").open) pintarEstadisticas();
 }
+const sinNota = (n) => n.replace(/\s*\([^)]*\)/g, "").trim();
 // Mandan los datos de tu catálogo; TheMovieDB solo rellena lo que esté vacío.
 function combinar(p) {
   const f = tmdb.guardada(p) ?? {}, r = { ...p };
-  for (const c of ["original", "sinopsis", "duracion", "genero", "director", "reparto", "anio", "nota"]) if (r[c] == null || r[c] === "") r[c] = f[c];
-  r.poster = f.poster; r.fondo = f.fondo; r.id = f.id;
+  r.notaDe = p.nota != null ? "FilmAffinity" : "TMDB";
+  for (const c of ["original", "sinopsis", "duracion", "genero", "director", "reparto", "anio", "nota", "guion", "musica", "pais", "productora"]) if (r[c] == null || r[c] === "") r[c] = f[c];
+  r.poster = f.poster; r.fondo = f.fondo; r.id = f.id; r.lema = f.lema; r.archivo = mio.valor(`f|${p.uid}`) || null; r.estreno = f.estreno;
+  r.elenco = f.elenco?.length ? f.elenco : partes(r.reparto).map((n) => ({ nombre: sinNota(n), papel: /\(voz\)/i.test(n) ? "voz" : "" }));
   r.temporadas = f.temporadas?.length ? f.temporadas : p.serie ? temporadasDeTexto(p.sinopsis) : [];
   return r;
 }
@@ -142,6 +181,7 @@ async function guardar(pares, texto, deshacer) {
   for (const uid of new Set(pares.map(([k]) => k.split("|")[1]))) if (porUid.has(uid)) calcular(porUid.get(uid));
   aplicar(true);
   if ($("ficha").open) pintarFicha();
+  if ($("estadisticas").open) pintarEstadisticas();
   if (texto) avisar(texto, deshacer && intentar(() => guardar(deshacer, "Deshecho.")));
   sincroPronto();
 }
@@ -180,7 +220,7 @@ function aplicar(mantener = true) {
   pintarLista();
   mostrar();
 }
-const altoFila = () => parseFloat(getComputedStyle(document.documentElement).fontSize) * (estrecha.matches ? 13 : 7);
+const altoFila = () => parseFloat(getComputedStyle(document.documentElement).fontSize) * (estrecha.matches ? 13 : 7.5);
 
 function mover(n) {
   activa = Math.min(Math.max(n, 0), Math.max(visibles.length - 1, 0));
@@ -217,13 +257,13 @@ function pintarLista() {
       const sub = [etiquetaFila(p), partes(p.genero).slice(0, 2).join(", ")].filter(Boolean).join(" · ");
       c.append(crear("span", p.titulo), crear("small", sub), crear("small", g ? `${g.vistos}${g.total ? ` de ${g.total}` : ""} capítulos` : p.ultima ? `✓ ${fechaEs(p.ultima)}${p.vistas.length > 1 ? ` · ${p.vistas.length} veces` : ""}` : "", "visto"));
       f.append(img, c);
-    } else f.append(crear("span", p.titulo), crear("i", etiquetaFila(p)), crear("b", { si: "✓", medias: "◐", no: "" }[estadoDe(p)]));
+    } else f.append(crear("b", { si: "✓", medias: "◐", no: "▪" }[estadoDe(p)]), crear("span", p.titulo), crear("i", etiquetaFila(p)));
     f.onclick = () => { const antes = activa; mover(i); if (movil || antes === i) abrirFicha(); };
     filas.push(f);
   }
   if (!visibles.length) filas.push(crear("p", !todas.length ? (sincronizando ? "Descargando tu catálogo…" : "No hay ningún catálogo. Guarda catalogo.xml en la carpeta de la aplicación, en Dropbox.") : "No hay títulos con esos filtros.", "vacia"));
   $("filas").replaceChildren(...filas);
-  $("estado").textContent = movil ? `${visibles.length} títulos` : `${ORDENES[vista.orden][0]}  •  ${visibles.length ? activa + 1 : 0} / ${visibles.length}`;
+  $("estado").textContent = movil ? `${visibles.length} títulos` : `${vista.estado ? `${ESTADOS[vista.estado]}  ·  ` : ""}Ordenar por: ${ORDENES[vista.orden][0]}  ·  ${visibles.length ? activa + 1 : 0} / ${visibles.length}`;
   clearTimeout(cola);
   if (movil && tmdb.clave() && navigator.onLine) cola = setTimeout(() => adelantar(visibles.slice(desde, hasta)), 350);
 }
@@ -240,49 +280,56 @@ async function adelantar(lista) {
 
 // ---------------------------------------------------------------- panel de escritorio y fondo
 
-let capa = "fondoA", fondoActual = "", temporizador = 0;
+let temporizador = 0;
+// Cambia una imagen con un fundido, sin parpadeos al recorrer la lista deprisa.
+function fundir(caja, url) {
+  if ((caja.dataset.url ?? "") === url) return;
+  caja.dataset.url = url;
+  const quitar = (nueva) => { for (const i of caja.querySelectorAll("img")) if (i !== nueva) { i.classList.remove("visible"); setTimeout(() => i.remove(), 350); } };
+  if (!url) return quitar();
+  const img = crear("img");
+  img.alt = "";
+  img.onload = () => {
+    if (caja.dataset.url !== url) return;
+    caja.append(img);
+    img.getBoundingClientRect(); // arranca la transición desde transparente
+    img.classList.add("visible");
+    quitar(img);
+  };
+  img.onerror = () => { if (caja.dataset.url === url) quitar(); };
+  img.src = url;
+}
+const enHoras = (m) => (m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`);
+// Franja inferior de Kodi: estreno, duración y lo que tu catálogo sepa del archivo.
+function banderas(p) {
+  const b = [...(p.archivo ? banderasDeArchivo(p.archivo) : [p.duracion && enHoras(p.duracion), p.resolucion, p.video, p.audio, p.soporte]), p.lugar].filter(Boolean).map((t) => crear("span", t));
+  const f = FECHA.test(p.estreno || "") ? fechaEs(p.estreno) : p.anio;
+  if (f) { const c = crear("em"); c.append(icono("calendario"), crear("span", f)); b.unshift(c); }
+  return b;
+}
 function pintarPanel() {
   const base = visibles[activa];
-  $("panel").hidden = $("hoyPanel").hidden = $("fichaPanel").hidden = !base;
-  $("acaba").textContent = "";
-  if (!base) return ponerFondo("");
-  const p = combinar(base), g = progreso(base);
+  $("panel").hidden = $("hoyPanel").hidden = $("pie").hidden = !base;
+  if (!base) return fundir($("listaFondo"), "");
+  const p = combinar(base);
   $("hoyPanel").textContent = p.serie ? "✓ Serie vista hoy" : "✓ Vista hoy";
-  $("titulo").textContent = p.titulo;
-  $("original").textContent = plano(p.original) !== plano(p.titulo) ? p.original : "";
-  $("datos").replaceChildren(...lineaDatos(p));
   $("sinopsis").textContent = p.sinopsis || "Sin sinopsis.";
-  ponerFoto($("cartel"), foto(p.poster, "w500"));
-  $("sinCartel").textContent = p.titulo;
-  $("marcas").replaceChildren(...[g && `${g.vistos}${g.total ? ` de ${g.total}` : ""} capítulos`, p.vistas.length && `Vista ${fechaEs(p.vistas.at(-1))}${p.vistas.length > 1 ? ` (${p.vistas.length} veces)` : ""}`, p.lugar].filter(Boolean).map((t) => crear("span", t)));
-  if (p.duracion && !p.serie) $("acaba").textContent = `Terminaría a las ${new Date(Date.now() + p.duracion * 60000).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })}`;
-  ponerFondo(foto(p.fondo, "w1280"));
+  $("sinopsis").scrollTop = 0;
+  $("sinFondo").textContent = p.titulo;
+  $("pie").replaceChildren(...banderas(p));
+  fundir($("fanart"), foto(p.fondo, "w1280"));
+  fundir($("listaFondo"), foto(p.poster, "w500"));
 }
 function lineaDatos(p) {
   const d = p.nota != null ? [crear("span", decimal(p.nota), "nota")] : [];
-  for (const t of [p.anio, p.duracion && `${p.duracion} min`, partes(p.genero).slice(0, 3).join(" / "), partes(p.director).slice(0, 2).join(", ")]) if (t) d.push(crear("span", t));
+  for (const t of [p.anio, p.duracion && enHoras(p.duracion), partes(p.genero).slice(0, 3).join(" / "), partes(p.director).slice(0, 2).join(", ")]) if (t) d.push(crear("span", t));
   return d;
-}
-function ponerFondo(url) {
-  if (url === fondoActual) return;
-  fondoActual = url;
-  if (!url) return void ["fondoA", "fondoB"].forEach((i) => $(i).classList.remove("visible"));
-  const img = new Image();
-  img.onload = () => {
-    if (fondoActual !== url) return;
-    const nueva = capa === "fondoA" ? "fondoB" : "fondoA";
-    $(nueva).style.backgroundImage = `url("${url}")`;
-    $(nueva).classList.add("visible");
-    $(capa).classList.remove("visible");
-    capa = nueva;
-  };
-  img.src = url;
 }
 function mostrar() {
   const p = visibles[activa];
   uidActivo[vista.tipo] = p?.uid ?? uidActivo[vista.tipo];
   clearTimeout(temporizador);
-  if (estrecha.matches) return ponerFondo("");
+  if (estrecha.matches) return;
   pintarPanel();
   if (!p || !tmdb.clave() || tmdb.vigente(p)) return;
   // Espera breve: al recorrer la lista deprisa no se pide cada título.
@@ -294,71 +341,227 @@ function mostrar() {
 
 // ---------------------------------------------------------------- ficha
 
-const ficha = { uid: null, temporada: null };
-function abrirFicha(uid = visibles[activa]?.uid) {
-  const p = porUid.get(uid);
+const TRAZOS = {
+  archivo: "M6 3h8l5 5v13H6zM14 3v5h5M12.5 18v-6M10 14.5l2.5-2.5 2.5 2.5",
+  visto: "M4 12.5l5.5 5.5L20 6.5", calendario: "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5M8 14h2M14 14h2M8 17h2",
+  lista: "M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11", texto: "M4 6h16M4 10h16M4 14h16M4 18h10",
+  imagen: "M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 5M15.5 9h.01", persona: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-5 3.5-7 8-7s8 2 8 7",
+  premio: "M12 3l2.7 5.8 6.3.8-4.6 4.3 1.2 6.2L12 17l-5.6 3.1 1.2-6.2L3 9.6l6.3-.8z", enlace: "M10 5H5v14h14v-5M14 4h6v6M20 4l-9 9",
+  lapiz: "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3", cambiar: "M4 8h14l-4-4M20 16H6l4 4", papelera: "M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13",
+};
+function icono(nombre) {
+  const ns = "http://www.w3.org/2000/svg", s = document.createElementNS(ns, "svg"), t = document.createElementNS(ns, "path");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true");
+  t.setAttribute("d", TRAZOS[nombre]);
+  s.append(t);
+  return s;
+}
+const ficha = { uid: null, temporada: null, capitulos: null, modo: "argumento", pila: [] };
+function abrirFicha(uid = visibles[activa]?.uid, pila = []) {
+  const p = porUid.get(uid), d = $("ficha");
   if (!p) return;
-  Object.assign(ficha, { uid, temporada: null, capitulos: null });
-  if (!$("ficha").open) $("ficha").showModal();
+  Object.assign(ficha, { uid, temporada: null, capitulos: null, modo: "argumento", pila });
+  d.classList.remove("soloFondo");
+  if (!d.open) d.showModal();
   pintarFicha();
-  $("ficha").querySelector(".detalle").scrollTop = $("ficha").querySelector(".cuerpo").scrollTop = 0;
-  $("ficha").querySelector(".detalle").focus({ preventScroll: true });
+  for (const c of [d.querySelector(".lienzo"), $("fichaTexto"), $("fichaDatos")]) c.scrollTop = 0;
+  for (const c of d.querySelectorAll(".tira")) c.scrollLeft = 0;
+  d.querySelector(".botonera button").focus({ preventScroll: true, focusVisible: false });
   if (tmdb.clave() && !tmdb.vigente(p)) tmdb.ficha(p).then(() => { if (ficha.uid === uid) { pintarFicha(); pintarLista(); mostrar(); } }).catch((e) => avisar(legible(e)));
+}
+function volverFicha() { const uid = ficha.pila.at(-1); if (uid) abrirFicha(uid, ficha.pila.slice(0, -1)); else $("ficha").close(); }
+function abrirDesdePersona(uid) {
+  $("persona").close();
+  if (!$("ficha").open) abrirFicha(uid);
+  else if (uid !== ficha.uid) abrirFicha(uid, [...ficha.pila, ficha.uid]);
 }
 function pintarFicha() {
   const base = porUid.get(ficha.uid), d = $("ficha");
   if (!base) return d.close();
-  const p = combinar(base), detalle = d.querySelector(".detalle"), y = detalle.scrollTop;
-  $("fichaTitulo").textContent = p.titulo + (p.anio ? ` (${p.anio})` : "");
-  ponerFoto(d.querySelector("img"), foto(p.poster, "w500"));
-  const linea = crear("p", undefined, "linea");
-  linea.append(...lineaDatos(p));
-  const acciones = crear("div", undefined, "acciones");
-  acciones.append(boton(p.serie ? "✓ Serie vista hoy" : "✓ Vista hoy", () => marcar(base), "azul"), boton("Otra fecha…", () => pedirFecha((f) => marcar(base, f))));
-  const fechas = crear("div", undefined, "fechas");
-  for (const f of [...p.vistas].reverse()) {
+  const p = combinar(base), movil = estrecha.matches, foco = document.activeElement?.dataset?.k;
+  $("volver").hidden = !ficha.pila.length;
+  $("fichaTitulo").replaceChildren(p.titulo, ...(p.anio ? [" (", crear("i", p.anio), ")"] : []));
+  $("fichaLema").textContent = p.lema || (plano(p.original) !== plano(p.titulo) ? p.original ?? "" : "");
+  fundir($("fichaFondo"), foto(p.fondo, "w1280"));
+  $("fichaCartel").firstElementChild.textContent = p.titulo;
+  ponerFoto($("fichaCartel").lastElementChild, foto(p.poster, "w500"));
+  $("fichaLinea").replaceChildren(...lineaDatos(p));
+  $("fichaPie").replaceChildren(...banderas(p));
+
+  // Cinta del reparto: solo se rehace si cambia, para no perder el desplazamiento.
+  const tira = d.querySelector(".elenco"), firma = `${p.uid}|${p.elenco.map((a) => a.id ?? a.nombre)}`;
+  if (tira.dataset.firma !== firma) {
+    tira.dataset.firma = firma;
+    tira.replaceChildren(...p.elenco.map((a) => {
+      const b = boton(undefined, () => abrirPersona(a), "actor"), t = crear("span", a.nombre);
+      b.append(retrato(a), t);
+      if (a.papel) t.append(crear("small", a.papel));
+      return b;
+    }));
+    tira.scrollLeft = 0;
+  }
+  $("zonaElenco").hidden = !p.elenco.length;
+
+  const teja = (k, dibujo, texto, accion, clase = "") => { const b = boton(undefined, accion, `teja ${clase}`); b.dataset.k = k; b.append(icono(dibujo), crear("span", texto)); return b; };
+  const modo = (m) => () => { ficha.modo = ficha.modo === m ? "argumento" : m; pintarFicha(); $("fichaTexto").scrollTop = 0; if (movil) $("fichaTexto").scrollIntoView({ block: "start" }); };
+  const g = progreso(base), director = partes(p.director)[0];
+  d.querySelector(".botonera").replaceChildren(...[
+    teja("hoy", "visto", p.serie ? "Serie vista hoy" : "Vista hoy", () => marcar(base), "azul"),
+    teja("fecha", "calendario", "Otra fecha", () => pedirFecha((f) => marcar(base, f))),
+    teja("editar", "lapiz", "Editar datos", () => abrirEditar(base)),
+    p.serie && !movil && teja("capitulos", "lista", g ? `Capítulos ${g.vistos}${g.total ? `/${g.total}` : ""}` : "Capítulos", modo("capitulos"), ficha.modo === "capitulos" ? "puesta" : ""),
+    p.fondo && teja("fondo", "imagen", "Ver fondo", () => d.classList.add("soloFondo")),
+    director && teja("director", "persona", p.serie ? "Mismo creador" : "Mismo director", () => abrirPersona({ nombre: sinNota(director) })),
+    p.comentarios && teja("criticas", "premio", "Críticas", modo("criticas"), ficha.modo === "criticas" ? "puesta" : ""),
+    teja("archivo", "archivo", p.archivo ? "Archivo" : "Cargar archivo", () => (p.archivo ? menuArchivo(base) : pedirArchivo(base))),
+    p.url && teja("web", "enlace", "FilmAffinity", () => window.open(p.url, "_blank", "noopener,noreferrer")),
+    teja("cambiar", "cambiar", p.serie ? "A Películas" : "A Series", () => cambiarDePestana(p)),
+    p.nuevo && teja("borrar", "papelera", "Borrar título", () => borrarTitulo(p)),
+  ].filter(Boolean));
+
+  $("fichaFechas").replaceChildren(...[...p.vistas].reverse().map((f) => {
     const c = crear("span", `Vista ${fechaEs(f)}`), x = boton("✕", () => desmarcar(base, f));
     x.setAttribute("aria-label", `Quitar la fecha ${fechaEs(f)}`);
     c.append(x);
-    fechas.append(c);
-  }
-  const bloques = [linea, acciones, fechas];
-  if (p.serie) bloques.push(pintarCapitulos(base, p));
-  if (p.sinopsis) bloques.push(crear("p", p.sinopsis, "largo"));
-  const dl = crear("dl");
-  for (const [n, v] of [["Título original", p.original], ["Director", p.director], ["Guion", p.guion], ["Música", p.musica], ["Género", p.genero], ["País", p.pais],
-    ["Reparto", p.reparto], ["Productora", p.productora], ["Dónde", p.lugar], ["Soporte", p.soporte], ["Mi puntuación", p.miNota && decimal(p.miNota)],
-    ["Añadida", p.nuevo && fechaEs(p.alta)], ["Número", p.numero]]) if (v) dl.append(crear("dt", n), crear("dd", v));
-  if (p.url) {
-    const a = crear("a", "Abrir en FilmAffinity"), dd = crear("dd");
-    a.href = p.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-    dd.append(a); dl.append(crear("dt", "Web"), dd);
-  }
-  bloques.push(dl);
-  if (p.comentarios) {
-    const c = crear("details");
-    c.append(crear("summary", "Premios y críticas"), crear("p", p.comentarios, "largo"));
-    c.open = detalle.querySelector("details")?.open ?? false;
-    bloques.push(c);
-  }
-  const otras = crear("div", undefined, "acciones otras");
-  otras.append(boton("Corregir carteles y datos", () => corregir(base)), boton(p.serie ? "Pasar a Películas" : "Pasar a Series", intentar(async () => {
-    const antes = mio.valor(`s|${p.uid}`) ?? (p.serie ? "serie" : "pelicula");
-    await mio.poner([[`s|${p.uid}`, p.serie ? "pelicula" : "serie"]]);
-    reconstruir(); sincroPronto();
-    avisar(`Ahora está en ${p.serie ? "Películas" : "Series"}.`, intentar(async () => { await mio.poner([[`s|${p.uid}`, antes]]); reconstruir(); sincroPronto(); }));
-  })));
-  if (p.nuevo) otras.append(boton("Borrar título", () => elegir(`¿Borrar «${p.titulo}»?`, [["si", "Sí, borrar"], ["no", "No, conservar"]], intentar(async (v) => {
-    if (v !== "si") return;
-    const antes = mio.valor(`n|${p.uid}`);
-    await mio.poner([[`n|${p.uid}`, 0]]);
-    d.close(); reconstruir(); sincroPronto();
-    avisar("Título borrado.", intentar(async () => { await mio.poner([[`n|${p.uid}`, antes]]); reconstruir(); sincroPronto(); }));
-  }))));
-  bloques.push(otras);
-  detalle.replaceChildren(...bloques);
-  detalle.scrollTop = y;
+    return c;
+  }));
+
+  const y = $("fichaTexto").scrollTop;
+  if (ficha.modo === "criticas" && p.comentarios) $("fichaTexto").replaceChildren(crear("p", p.comentarios, "largo"));
+  else if (ficha.modo === "capitulos" && p.serie && !movil) $("fichaTexto").replaceChildren(pintarCapitulos(base, p));
+  else $("fichaTexto").replaceChildren(...(p.serie && movil ? [pintarCapitulos(base, p)] : []), crear("p", p.sinopsis || "Sin sinopsis.", "largo"));
+  $("fichaTexto").scrollTop = y;
+
+  const acaba = !p.serie && p.duracion ? new Date(Date.now() + p.duracion * 60000).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" }) : "";
+  $("fichaDatos").replaceChildren(...[["Director", p.director], ["Guion", p.guion], ["Valoración", p.nota != null && `${decimal(p.nota)} (${p.notaDe})`], ["Mi puntuación", p.miNota && decimal(p.miNota)],
+    ["Género", p.genero], ["País", p.pais], ["Estudio", p.productora], ["Estreno", FECHA.test(p.estreno || "") && fechaEs(p.estreno)], ["Música", p.musica], ["Título original", p.original],
+    ["Dónde", p.lugar], ["Si la pones ahora", acaba && `acaba a las ${acaba}`], ["Añadida", p.nuevo && fechaEs(p.alta)], ...datosArchivo(p.archivo), ["Número", p.numero]].filter((x) => x[1]).map(([n, v]) => {
+    const l = crear("p", ` ${v}`);
+    l.prepend(crear("b", `${n}:`));
+    return l;
+  }));
+  if (foco) d.querySelector(`[data-k="${foco}"]`)?.focus({ preventScroll: true });
+  requestAnimationFrame(flechas);
 }
+const cambiarDePestana = intentar(async (p) => {
+  const antes = mio.valor(`s|${p.uid}`) ?? (p.serie ? "serie" : "pelicula");
+  const poner = async (v) => { await mio.poner([[`s|${p.uid}`, v]]); reconstruir(); sincroPronto(); };
+  await poner(p.serie ? "pelicula" : "serie");
+  avisar(`Ahora está en ${p.serie ? "Películas" : "Series"}.`, intentar(() => poner(antes)));
+});
+const borrarTitulo = (p) => elegir(`¿Borrar «${p.titulo}»?`, [["si", "Sí, borrar"], ["no", "No, conservar"]], intentar(async (v) => {
+  if (v !== "si") return;
+  const antes = mio.valor(`n|${p.uid}`);
+  const poner = async (x) => { await mio.poner([[`n|${p.uid}`, x]]); reconstruir(); sincroPronto(); };
+  $("ficha").close();
+  await poner(0);
+  avisar("Título borrado.", intentar(() => poner(antes)));
+}));
+
+// Flechas de las cintas: solo aparecen si hay más por ese lado.
+function flechas() {
+  for (const z of document.querySelectorAll(".cinta-h")) {
+    const t = z.querySelector(".tira");
+    z.querySelector(".izq").hidden = t.scrollLeft < 5;
+    z.querySelector(".der").hidden = t.scrollLeft + t.clientWidth > t.scrollWidth - 5;
+  }
+}
+for (const z of document.querySelectorAll(".cinta-h")) {
+  const t = z.querySelector(".tira");
+  for (const [clase, signo, texto, n] of [["izq", "‹", "Anteriores", -1], ["der", "›", "Siguientes", 1]]) {
+    const b = boton(signo, () => t.scrollBy({ left: n * t.clientWidth * 0.8, behavior: "smooth" }), clase);
+    b.setAttribute("aria-label", texto); b.tabIndex = -1; b.hidden = true;
+    z.append(b);
+  }
+  t.addEventListener("scroll", flechas, { passive: true });
+}
+
+// ---------------------------------------------------------------- personas
+
+const normal = (n) => plano(sinNota(n || "")).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+let indicePersonas = null;
+// Quién sale en qué, con el reparto de tu catálogo y el que ya se haya bajado de TheMovieDB.
+function personas() {
+  if (indicePersonas) return indicePersonas;
+  indicePersonas = { nombres: new Map(), titulos: new Map() };
+  const sumar = (m, k, v) => { if (k) (m.get(k) ?? m.set(k, []).get(k)).push(v); };
+  for (const p of todas) {
+    for (const n of partes(p.reparto)) sumar(indicePersonas.nombres, normal(n), { p, papel: "" });
+    for (const n of partes(p.director)) sumar(indicePersonas.nombres, normal(n), { p, dirige: true });
+    for (const t of new Set([normal(p.titulo), normal(p.original)])) sumar(indicePersonas.titulos, t, p);
+  }
+  return indicePersonas;
+}
+function titulosDe(quien, datos) {
+  const { nombres, titulos } = personas(), res = new Map();
+  const sumar = (p, papel, dirige, poster) => {
+    const x = res.get(p.uid) ?? { p, papel: "", dirige: false, actua: false, poster: null };
+    x.papel ||= papel || ""; x.poster ||= poster; x[dirige ? "dirige" : "actua"] = true;
+    res.set(p.uid, x);
+  };
+  for (const n of new Set([normal(quien.nombre), normal(datos?.nombre)])) for (const x of nombres.get(n) ?? []) sumar(x.p, x.papel, x.dirige);
+  const id = quien.id ?? datos?.id;
+  if (id) for (const p of todas) { const a = tmdb.guardada(p)?.elenco?.find((e) => e.id === id); if (a) sumar(p, a.papel, false); }
+  for (const t of datos?.trabajos ?? []) {
+    for (const p of new Set([...(titulos.get(normal(t.titulo)) ?? []), ...(titulos.get(normal(t.original)) ?? [])])) {
+      const suya = tmdb.guardada(p)?.id ?? p.tmdb;
+      if (p.serie === t.serie && (suya ? suya === t.id : p.anio && t.anio && Math.abs(p.anio - t.anio) <= 1)) sumar(p, t.papel, t.dirige, t.poster);
+    }
+  }
+  return [...res.values()].sort((a, b) => (b.p.anio ?? 0) - (a.p.anio ?? 0));
+}
+function retrato(a) {
+  const c = crear("div", undefined, "cara"), img = crear("img");
+  img.alt = ""; img.loading = "lazy";
+  ponerFoto(img, foto(a.foto, "w342"));
+  c.append(crear("span", (a.nombre || "").split(/\s+/).map((x) => x[0]).slice(0, 2).join("")), img);
+  return c;
+}
+const persona = { quien: null, datos: null, bio: false, cargando: false, error: "" };
+async function abrirPersona(quien) {
+  Object.assign(persona, { quien, datos: null, bio: false, cargando: Boolean(tmdb.clave()), error: tmdb.clave() ? "" : "Para ver sus datos, pon tu clave de TheMovieDB en ☰ > Ajustes." });
+  if (!$("persona").open) $("persona").showModal();
+  pintarPersona();
+  $("persona").querySelector(".contenido").scrollTop = 0;
+  if (!tmdb.clave()) return;
+  try {
+    const d = await tmdb.persona(quien);
+    if (persona.quien !== quien) return;
+    persona.datos = d;
+    if (!d) persona.error = "TheMovieDB no tiene datos de esta persona.";
+  } catch (e) { if (persona.quien !== quien) return; persona.error = legible(e); }
+  persona.cargando = false;
+  pintarPersona();
+}
+function pintarPersona() {
+  const { quien, datos } = persona, caja = $("persona").querySelector(".contenido"), todos = titulosDe(quien, datos), enFicha = $("ficha").open, otros = todos.filter((x) => !enFicha || x.p.uid !== ficha.uid);
+  $("personaNombre").textContent = datos?.nombre ?? quien.nombre;
+  $("persona").querySelector(".foto").replaceChildren(retrato({ nombre: quien.nombre, foto: datos?.foto ?? quien.foto }));
+  $("verDatos").textContent = persona.bio ? "Ver sus títulos" : "Datos y biografía";
+  if (persona.bio) {
+    if (!datos) return caja.replaceChildren(crear("p", persona.cargando ? "Buscando sus datos…" : persona.error, "suave"));
+    const edad = (hasta) => { const [a, m, d] = datos.nace.split("-").map(Number), [x, y, z] = hasta.split("-").map(Number); return x - a - (y < m || (y === m && z < d) ? 1 : 0); };
+    const filas = [["Nacimiento", datos.nace && `${fechaEs(datos.nace)}${datos.muere ? "" : ` (${edad(hoy())} años)`}`], ["Lugar", datos.lugar], ["Fallecimiento", datos.muere && `${fechaEs(datos.muere)}${datos.nace ? ` (${edad(datos.muere)} años)` : ""}`]];
+    const web = crear("a", "Ver en TheMovieDB");
+    web.href = `https://www.themoviedb.org/person/${Number(datos.id)}?language=es-ES`; web.target = "_blank"; web.rel = "noopener noreferrer";
+    return caja.replaceChildren(...filas.filter((x) => x[1]).map(([n, v]) => { const l = crear("p", ` ${v}`, "dato"); l.prepend(crear("b", `${n}:`)); return l; }),
+      ...(datos.enIngles ? [crear("p", "Biografía disponible solo en inglés:", "suave")] : []), crear("p", datos.bio || "Sin biografía.", "largo"), web);
+  }
+  const rejilla = crear("div", undefined, "rejilla");
+  for (const x of otros) {
+    const b = boton(undefined, () => abrirDesdePersona(x.p.uid), "titulo"), img = crear("img"), c = crear("div", undefined, "mini"), papel = [x.papel, x.dirige && (x.p.serie ? "Creación" : "Dirección")].filter(Boolean).join(" · ");
+    img.alt = ""; img.loading = "lazy";
+    ponerFoto(img, foto(tmdb.guardada(x.p)?.poster ?? x.poster, "w342"));
+    c.append(crear("span", x.p.titulo), img);
+    b.append(c, crear("span", x.p.titulo), crear("small", [x.p.anio, x.p.serie && "Serie", estadoDe(x.p) === "si" && "✓"].filter(Boolean).join(" · ")), ...(papel ? [crear("small", papel)] : []));
+    rejilla.append(b);
+  }
+  caja.replaceChildren(crear("p", otros.length ? `${otros.length} ${otros.length === 1 ? "título" : "títulos"}${enFicha ? " más" : ""} en tu Filmoteca${persona.cargando ? "…" : ""}` : persona.cargando ? "Buscando en tu Filmoteca…" : "No hay otros títulos suyos en tu Filmoteca.", "suave"), rejilla);
+}
+$("verDatos").onclick = () => { persona.bio = !persona.bio; pintarPersona(); $("persona").querySelector(".contenido").scrollTop = 0; };
+$("volver").onclick = volverFicha;
+$("ficha").addEventListener("click", (e) => { if ($("ficha").classList.contains("soloFondo") && !e.target.closest(".teja")) $("ficha").classList.remove("soloFondo"); });
+$("ficha").addEventListener("cancel", (e) => { if (e.target === $("ficha") && $("ficha").classList.contains("soloFondo")) { e.preventDefault(); $("ficha").classList.remove("soloFondo"); } });
 
 function pintarCapitulos(base, p) {
   const caja = crear("section", undefined, "capitulos"), g = progreso(base);
@@ -368,7 +571,7 @@ function pintarCapitulos(base, p) {
   for (const k of p.caps.keys()) { const [t, e] = k.split("|").map(Number); mapa.set(t, Math.max(mapa.get(t) ?? 0, e)); }
   const temporadas = [...mapa].sort((a, b) => a[0] - b[0]);
   if (!temporadas.length) {
-    caja.append(crear("p", !tmdb.clave() ? "Para ver los capítulos, pon tu clave de TheMovieDB en ☰ > Ajustes." : p.id ? "TheMovieDB no tiene capítulos de esta serie. Si no es la correcta, usa «Corregir carteles y datos»." : tmdb.vigente(base) ? "TheMovieDB no la ha identificado. Usa «Corregir carteles y datos»." : "Buscando los capítulos…", "suave"));
+    caja.append(crear("p", !tmdb.clave() ? "Para ver los capítulos, pon tu clave de TheMovieDB en ☰ > Ajustes." : p.id ? "TheMovieDB no tiene capítulos de esta serie. Si no es la correcta, usa «Editar datos»." : tmdb.vigente(base) ? "TheMovieDB no la ha identificado. Usa «Editar datos»." : "Buscando los capítulos…", "suave"));
     return caja;
   }
   const vistosDe = (n, total) => { let v = 0; for (let e = 1; e <= total; e++) v += p.caps.has(`${n}|${e}`); return v; };
@@ -452,17 +655,48 @@ function buscarEnTmdb(titulo, texto, serie, alElegir) {
   entrada.focus();
   if (texto) buscar();
 }
+function abrirEditar(p) {
+  const d = $("editar"), form = d.querySelector("form"), f = tmdb.guardada(p), antes = mio.valor(`d|${p.uid}`) || 0;
+  const rellenar = (o) => { for (const c of CAMPOS) if (o[c]) form.elements[c].value = o[c]; };
+  form.reset();
+  rellenar(p);
+  $("copiarTmdb").hidden = !f?.id;
+  $("notaEditar").textContent = "Si dejas un campo vacío, vuelve a su dato de partida.";
+  $("copiarTmdb").onclick = () => { rellenar(f); $("notaEditar").textContent = "Copiado. Revísalo y pulsa Guardar."; };
+  $("otraTmdb").onclick = () => { d.close(); corregir(p); };
+  form.onsubmit = intentar(async (e) => {
+    e.preventDefault();
+    const nuevo = {};
+    for (const c of CAMPOS) {
+      const t = form.elements[c].value.trim().slice(0, 500), numero = c === "anio" || c === "duracion";
+      if (!t) continue;
+      if (numero && (!/^\d{1,4}$/.test(t) || (c === "anio" && (t < 1870 || t > 2100)))) { $("notaEditar").textContent = c === "anio" ? "El año no es válido." : "La duración debe ser un número de minutos."; form.elements[c].focus(); return; }
+      if (t !== String(p.auto[c] ?? "")) nuevo[c] = numero ? Number(t) : t; // solo se guarda lo que cambia
+    }
+    d.close();
+    const poner = async (v) => {
+      await mio.poner([[`d|${p.uid}`, v]]);
+      reconstruir(); sincroPronto();
+      const q = porUid.get(p.uid);
+      if (q && !tmdb.guardada(q)?.id && tmdb.clave()) { tmdb.fichas.delete(p.uid); tmdb.ficha(q).then(() => { if (ficha.uid === p.uid && $("ficha").open) pintarFicha(); }).catch(() => {}); } // no se había identificado: se reintenta
+    };
+    await poner(Object.keys(nuevo).length ? nuevo : 0);
+    avisar("Datos guardados.", intentar(() => poner(antes)));
+  });
+  d.showModal();
+}
 const corregir = (p) => buscarEnTmdb("Elige el título correcto", p.original || p.titulo, p.serie, intentar(async (x) => {
   await mio.poner([[`t|${p.uid}`, x.id]]);
   sincroPronto();
   await tmdb.ficha(p);
+  completar(p);
+  aplicar();
   ficha.temporada = ficha.capitulos = null;
   pintarFicha(); pintarLista(); mostrar();
   avisar("Corregido.");
 }));
-function anadir() {
-  const serie = vista.tipo === "series";
-  buscarEnTmdb(serie ? "Añadir serie" : "Añadir película", vista.texto, serie, intentar(async (x) => {
+function anadir(texto = vista.texto, serie = vista.tipo === "series", alTener) {
+  buscarEnTmdb(serie ? "Añadir serie" : "Añadir película", texto, serie, intentar(async (x) => {
     const uid = `${serie ? "s" : "p"}${x.id}`;
     const ya = porUid.get(uid) ?? todas.find((p) => p.serie === serie && (tmdb.guardada(p)?.id === x.id ||
       (x.anio && p.anio && Math.abs(p.anio - x.anio) <= 1 && [p.titulo, p.original].some((t) => plano(t) === plano(x.titulo) || plano(t) === plano(x.original)))));
@@ -470,10 +704,84 @@ function anadir() {
       await mio.poner([[`n|${uid}`, { titulo: x.titulo, original: x.original, anio: x.anio, serie, tmdb: x.id, alta: hoy() }]]);
       quitarFiltros(); reconstruir(); sincroPronto();
     }
+    if (serie !== (vista.tipo === "series")) cambiarTipo(serie ? "series" : "peliculas");
     abrirFicha(ya?.uid ?? uid);
+    if (alTener) return alTener(porUid.get(ya?.uid ?? uid));
     avisar(ya ? "Ya la tenías en el catálogo." : "Añadida. Marca cuándo la has visto.");
   }));
 }
+// ---------------------------------------------------------------- archivos de vídeo
+
+const datosArchivo = (a) => (!a ? [] : [["Archivo", a.nombre], ["Tamaño", enTamano(a.tam)], ["Imagen", a.ancho && `${a.ancho} × ${a.alto}`],
+  ["Audio", (a.audio ?? []).map((x) => [idioma(x.i), x.c, x.ch].filter(Boolean).join(" ")).join(", ")], ["Subtítulos", [...new Set((a.subs ?? []).map(idioma).filter(Boolean))].join(", ")]]);
+let destinoArchivo = null;
+function pedirArchivo(p = null) { destinoArchivo = p; $("archivos").multiple = !p; $("archivos").value = ""; $("archivos").click(); }
+$("archivos").onchange = () => { const l = [...$("archivos").files]; if (l.length) cargarArchivos(l, destinoArchivo); };
+function menuArchivo(p) {
+  const antes = mio.valor(`f|${p.uid}`);
+  elegir("Archivo de vídeo", [["cambiar", "Cargar otro archivo"], ["quitar", "Quitar los datos del archivo"]], (v) => (v === "cambiar" ? pedirArchivo(p)
+    : intentar(() => guardar([[`f|${p.uid}`, 0]], "Datos del archivo quitados. El vídeo no se toca.", [[`f|${p.uid}`, antes]]))()));
+}
+async function asignarArchivo(p, a) {
+  const k = `f|${p.uid}`;
+  await guardar([[k, a]], `${a.parcial ? "Formato no legible: datos sacados del nombre" : "Datos del archivo guardados"} en «${p.titulo}».`, [[k, mio.valor(k) ?? 0]]);
+}
+// Títulos del catálogo que más se parecen al nombre del archivo.
+function candidatos({ titulo, anio, serie }) {
+  return todas.map((p) => {
+    const s = Math.max(parecido(titulo, p.titulo), parecido(titulo, p.original)), d = anio && p.anio ? Math.abs(anio - p.anio) : null;
+    return { p, s: s + (d === null ? 0 : d <= 1 ? 0.15 : -0.25) + (serie === p.serie ? 0.05 : 0) };
+  }).filter((x) => x.s > 0.5).sort((a, b) => b.s - a.s).slice(0, 6).map((x) => x.p);
+}
+const cargarArchivos = intentar(async (lista, destino) => {
+  for (const [i, f] of lista.entries()) {
+    avisar(`Leyendo ${f.name}…`);
+    const a = await leerArchivo(f);
+    if (destino) { await asignarArchivo(destino, a); return; }
+    $("aviso").hidden = true;
+    const t = tituloDeArchivo(f.name), d = $("elegir");
+    await new Promise((fin) => {
+      let sigue = false;
+      const acabar = (r) => Promise.resolve(r).then(fin, (e) => { avisar(legible(e)); fin(); });
+      elegir(`${lista.length > 1 ? `${i + 1} de ${lista.length}. ` : ""}¿A qué título corresponde «${f.name}»?`,
+        [...candidatos(t).map((p) => [p.uid, `${p.titulo}${p.anio ? ` (${p.anio})` : ""}${p.serie ? " · Serie" : ""}`]), ["nuevo", `+ Añadir «${t.titulo}» como título nuevo`], ["", "Saltar este archivo"]], (v) => {
+          sigue = true;
+          if (!v) return fin();
+          if (v !== "nuevo") return acabar(asignarArchivo(porUid.get(v), a).then(() => { if (lista.length === 1) abrirFicha(v); }));
+          let elegido = false;
+          anadir(t.titulo, t.serie, (p) => { elegido = true; return acabar(asignarArchivo(p, a)); });
+          if (!$("buscador").open) return fin();
+          $("buscador").addEventListener("close", () => setTimeout(() => { if (!elegido) fin(); }, 1500), { once: true });
+        });
+      d.addEventListener("close", () => { if (!sigue) fin(); }, { once: true });
+    });
+  }
+});
+// Arrastrar y soltar: sobre una ficha abierta, a ese título; en la lista, se propone a cuál.
+const traeArchivos = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files") && !$("app").hidden;
+let sobre = 0;
+document.addEventListener("dragover", (e) => {
+  if (!traeArchivos(e)) return;
+  e.preventDefault(); // sin esto, el navegador abriría el vídeo y saldría de Filmoteca
+  e.dataTransfer.dropEffect = "copy";
+  const s = $("soltar");
+  if (s.hidden) {
+    ([...document.querySelectorAll("dialog[open]")].pop() ?? document.body).append(s);
+    s.firstElementChild.textContent = $("ficha").open ? `Suelta el vídeo para guardar sus datos en «${porUid.get(ficha.uid)?.titulo}»` : "Suelta aquí los vídeos para leer sus datos";
+    s.hidden = false;
+  }
+  clearTimeout(sobre);
+  sobre = setTimeout(() => { s.hidden = true; }, 300);
+});
+document.addEventListener("drop", (e) => {
+  if (!traeArchivos(e)) return;
+  e.preventDefault();
+  $("soltar").hidden = true;
+  if (["elegir", "buscador", "pedirFecha", "ajustes", "revisar", "editar"].some((d) => $(d).open)) return avisar("Cierra antes esta ventana.");
+  const l = [...e.dataTransfer.files];
+  if (l.length) cargarArchivos($("ficha").open ? l.slice(0, 1) : l, $("ficha").open ? porUid.get(ficha.uid) : null);
+});
+
 function abrirAjustes() {
   $("tmdb").value = tmdb.clave();
   $("avisoTmdb").textContent = "Se guarda solo en este dispositivo.";
@@ -488,6 +796,7 @@ $("guardarTmdb").onclick = async () => {
     if (!/^[\w.-]{20,1000}$/.test(c)) throw new ErrorFilmoteca("Eso no parece una clave de TheMovieDB.");
     await tmdb.pedir("configuration", {}, c);
     ajuste.poner("tmdb", c);
+    corregirApuntados();
     $("avisoTmdb").textContent = "✓ TheMovieDB acepta la clave.";
     pintarLista(); mostrar();
   } catch (e) { $("avisoTmdb").textContent = legible(e); }
@@ -552,7 +861,7 @@ const ACCIONES = {
   genero: () => elegir("Género", [["", "Todos"], ...[...new Set(delTipo().flatMap((p) => partes(p.genero)))].sort((a, b) => a.localeCompare(b, "es")).map((x) => [x, x])], filtrar("genero")),
   decada: () => elegir("Década", [["", "Todas"], ...[...new Set(delTipo().filter((p) => p.anio).map((p) => Math.floor(p.anio / 10) * 10))].sort((a, b) => b - a).map((x) => [String(x), `${x}-${x + 9}`])], filtrar("decada")),
   limpiar: () => { quitarFiltros(); aplicar(); },
-  anadir, ajustes: abrirAjustes,
+  anadir: () => anadir(), ajustes: abrirAjustes, archivos: () => pedirArchivo(), estadisticas: () => abrirEstadisticas(),
   pantalla: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => avisar("Usa F11.")),
   instalar: async () => { await instalador?.prompt(); instalador = null; $("instalar").hidden = true; },
 };
@@ -571,13 +880,14 @@ $("botonBuscar").onclick = () => ($("cajaBuscar").hidden ? abrirBusqueda() : cer
 $("cerrarBuscar").onclick = cerrarBusqueda;
 $("sincro").onclick = () => sincro(true);
 $("hoyPanel").onclick = () => { if (visibles[activa]) marcar(visibles[activa]); };
-$("fichaPanel").onclick = () => abrirFicha();
+$("fanart").onclick = () => abrirFicha();
+$("opciones").onclick = () => abrirMenu(true);
 let cuadro = 0;
 $("lista").addEventListener("scroll", () => { cancelAnimationFrame(cuadro); cuadro = requestAnimationFrame(pintarLista); }, { passive: true });
 document.addEventListener("error", (e) => { if (e.target.tagName === "IMG") e.target.removeAttribute("src"); }, true);
 for (const d of document.querySelectorAll("dialog")) {
-  d.addEventListener("click", (e) => { if (e.target === d || e.target.closest("[data-cerrar]")) d.close(); });
-  d.addEventListener("close", () => { if (d.contains($("aviso"))) document.body.append($("aviso")); if (!document.querySelector("dialog[open]")) $("lista").focus(); });
+  d.addEventListener("click", (e) => { if ((e.target === d && d.id !== "ficha") || e.target.closest("[data-cerrar]")) d.close(); });
+  d.addEventListener("close", () => { for (const x of ["aviso", "soltar"]) if (d.contains($(x))) document.body.append($(x)); if (!document.querySelector("dialog[open]")) $("lista").focus(); });
 }
 function saltarFoco(caja, paso) {
   const b = [...caja.querySelectorAll("button:not([hidden])")];
@@ -589,6 +899,13 @@ document.addEventListener("keydown", (e) => {
   if (dialogo) {
     const caja = dialogo.querySelector(".opciones:not(.relleno)");
     if (paso && caja) { e.preventDefault(); saltarFoco(caja, paso); }
+    const lado = { ArrowRight: 1, ArrowLeft: -1 }[e.key], tira = e.target.closest(".tira, .rejilla");
+    if (lado && tira) { e.preventDefault(); saltarFoco(tira, lado); }
+    if (dialogo.id === "ficha") {
+      if (e.key === "Backspace") { e.preventDefault(); volverFicha(); }
+      if (paso && e.target.closest(".tira")) { e.preventDefault(); dialogo.querySelector(paso > 0 ? ".botonera button" : ".elenco button")?.focus(); }
+      else if (paso && e.target.closest(".capitulos")) { e.preventDefault(); saltarFoco($("fichaTexto"), paso); }
+    }
     return;
   }
   if ($("menu").classList.contains("abierto")) {
@@ -609,7 +926,7 @@ document.addEventListener("keydown", (e) => {
   else if (!escribiendo && /^[\p{L}\p{N}]$/u.test(e.key)) { e.preventDefault(); abrirBusqueda($("buscar").value + e.key); }
 });
 const reloj = () => { $("hora").textContent = new Date().toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" }); };
-const ajustarTamano = () => { if (!$("app").hidden) { aplicar(); mover(activa); } };
+const ajustarTamano = () => { if (!$("app").hidden) { aplicar(); mover(activa); if ($("ficha").open) pintarFicha(); } };
 addEventListener("resize", () => { clearTimeout(ajustarTamano.t); ajustarTamano.t = setTimeout(ajustarTamano, 120); });
 addEventListener("online", () => sincro());
 addEventListener("offline", () => pintarSincro());
@@ -617,6 +934,11 @@ let ultimaVez = Date.now();
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { if (mio.pendiente) sincro(); ultimaVez = Date.now(); } else if (Date.now() - ultimaVez > 15000 || mio.pendiente) sincro();
 });
+
+$("abrirEst").onclick = () => abrirEstadisticas();
+$("estAmbito").onclick = (e) => { const v = e.target.dataset.v; if (v) { est.ambito = v; est.ver = 25; pintarEstadisticas(); } };
+$("estAnio").onchange = () => irA($("estAnio").value, $("estAnio").value ? est.mes : "");
+$("estMes").onchange = () => irA(est.anio, $("estMes").value);
 
 // ---------------------------------------------------------------- arranque
 
@@ -639,5 +961,6 @@ $("conectar").onclick = async () => { try { await dropbox.conectar($("clave").va
   mover(activa);
   $("lista").focus();
   await sincro(true);
+  corregirApuntados();
   if (!tmdb.clave()) avisar("Para ver carteles y capítulos, pon tu clave de TheMovieDB en ☰ > Ajustes.");
 })();

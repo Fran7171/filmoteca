@@ -1,7 +1,7 @@
 "use strict";
 // Permite abrir Filmoteca sin conexión. Nunca intercepta Dropbox ni la API de TheMovieDB.
-const APP = "filmoteca-app-2", IMAGENES = "filmoteca-img-1", MAX_IMAGENES = 1500;
-const ARCHIVOS = ["./", "estilo.css", "datos.js", "app.js", "manifest.webmanifest", "icono.svg", "icono-192.png", "icono-512.png"];
+const APP = "filmoteca-app-5", IMAGENES = "filmoteca-img-1", MAX_IMAGENES = 2500;
+const ARCHIVOS = ["./", "estilo.css", "datos.js", "archivo.js", "estadisticas.js", "app.js", "manifest.webmanifest", "icono.svg", "icono-192.png", "icono-512.png"];
 
 self.addEventListener("install", (e) => e.waitUntil((async () => {
   await (await caches.open(APP)).addAll(ARCHIVOS.map((a) => new Request(a, { cache: "reload" })));
